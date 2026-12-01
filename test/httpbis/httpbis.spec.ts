@@ -295,19 +295,16 @@ describe('httpbis', () => {
                 expect(httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), req)).to.deep.equal([
                     'value',
                 ]);
-                expect(httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
+                // RFC 9421 section 2.2.8: a parameter occurring multiple times MUST NOT be included
+                expect(() => httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
                     ...req,
                     url: 'https://example.com/path?param=value&param=value2',
-                })).to.deep.equal([
-                    'value',
-                    'value2',
-                ]);
+                })).to.throw('occurs multiple times');
                 expect(httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
                     ...req,
-                    url: 'https://example.com/path?param=value%7D&param=value2%7D',
+                    url: 'https://example.com/path?param=value%7D',
                 })).to.deep.equal([
                     'value%7D',
-                    'value2%7D',
                 ]);
                 expect(httpbis.deriveComponent('@query-param', new Map([['name', 'var']]), {
                     ...req,
@@ -352,19 +349,16 @@ describe('httpbis', () => {
                 })).to.deep.equal([
                     'value',
                 ]);
-                expect(httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
+                // RFC 9421 section 2.2.8: a parameter occurring multiple times MUST NOT be included
+                expect(() => httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
                     ...req,
                     url: new URL('https://example.com/path?param=value&param=value2'),
-                })).to.deep.equal([
-                    'value',
-                    'value2',
-                ]);
+                })).to.throw('occurs multiple times');
                 expect(httpbis.deriveComponent('@query-param', new Map([['name', 'param']]), {
                     ...req,
-                    url: new URL('https://example.com/path?param=value%7D&param=value2%7D'),
+                    url: new URL('https://example.com/path?param=value%7D'),
                 })).to.deep.equal([
                     'value%7D',
-                    'value2%7D',
                 ]);
                 expect(httpbis.deriveComponent('@query-param', new Map([['name', 'var']]), {
                     ...req,
@@ -536,13 +530,10 @@ describe('httpbis', () => {
                 })).to.deep.equal([
                     'value',
                 ]);
-                expect(httpbis.deriveComponent('@query-param', new Map<string, string | boolean | number>([['req', true], ['name', 'param']]), res, {
+                expect(() => httpbis.deriveComponent('@query-param', new Map<string, string | boolean | number>([['req', true], ['name', 'param']]), res, {
                     ...req,
                     url: 'https://example.com/path?param=value&param=value2',
-                })).to.deep.equal([
-                    'value',
-                    'value2',
-                ]);
+                })).to.throw('occurs multiple times');
             });
             it('throws if no req supplied for req bound component', () => {
                 try {
@@ -911,40 +902,40 @@ describe('httpbis', () => {
                     ['"example-header";bs', [':dmFsdWUsIHdpdGgsIGxvdHMsIG9mLCBjb21tYXM=:']],
                 ]);
             });
-            it('ignores @signature-params component', () => {
-                expect(httpbis.createSignatureBase({ fields: [
+            it('throws for an @signature-params component', () => {
+                expect(() => httpbis.createSignatureBase({ fields: [
                     'host',
-                    'date',
-                    'x-ows-header',
-                    'x-obs-fold-header',
-                    'cache-control',
-                    'example-dict',
                     '@signature-params',
-                ] }, request)).to.deep.equal([
-                    ['"host"', ['www.example.com']],
-                    ['"date"', ['Tue, 20 Apr 2021 02:07:56 GMT']],
-                    ['"x-ows-header"', ['Leading and trailing whitespace.']],
-                    ['"x-obs-fold-header"', ['Obsolete line folding.']],
-                    ['"cache-control"', ['max-age=60, must-revalidate']],
-                    ['"example-dict"', ['a=1,    b=2;x=1;y=2,   c=(a   b   c)']],
-                ]);
+                ] }, request)).to.throw('@signature-params cannot be a covered component');
             });
-            it('ignores @signature-params component with arbitrary params', () => {
-                expect(httpbis.createSignatureBase({ fields: [
+            it('throws for an @signature-params component with arbitrary params', () => {
+                expect(() => httpbis.createSignatureBase({ fields: [
                     'host',
-                    'date',
-                    'x-ows-header',
-                    'x-obs-fold-header',
-                    'cache-control',
-                    'example-dict',
                     '@signature-params;test=:AAA=:;test2=test',
-                ] }, request)).to.deep.equal([
-                    ['"host"', ['www.example.com']],
-                    ['"date"', ['Tue, 20 Apr 2021 02:07:56 GMT']],
-                    ['"x-ows-header"', ['Leading and trailing whitespace.']],
-                    ['"x-obs-fold-header"', ['Obsolete line folding.']],
-                    ['"cache-control"', ['max-age=60, must-revalidate']],
-                    ['"example-dict"', ['a=1,    b=2;x=1;y=2,   c=(a   b   c)']],
+                ] }, request)).to.throw('@signature-params cannot be a covered component');
+            });
+            it('throws for duplicate component identifiers', () => {
+                expect(() => httpbis.createSignatureBase({ fields: ['host', 'date', 'host'] }, request)).to.throw('Duplicate component identifier');
+                // same name with different parameters is a different identifier
+                expect(httpbis.createSignatureBase({ fields: ['example-dict;key="a"', 'example-dict;key="b"'] }, request)).to.have.length(2);
+            });
+            it('throws for unknown component parameters', () => {
+                expect(() => httpbis.createSignatureBase({ fields: ['host;foo'] }, request)).to.throw('Unknown parameter "foo"');
+                expect(() => httpbis.createSignatureBase({ fields: ['@method;sf'] }, request)).to.throw('Unknown parameter "sf"');
+                expect(() => httpbis.createSignatureBase({ fields: ['host;name="x"'] }, request)).to.throw('Unknown parameter "name"');
+            });
+            it('uses trailers for the tr parameter and never falls back to headers', () => {
+                const withTrailers = { ...request, headers: { ...request.headers, Expires: 'header' }, trailers: { Expires: 'trailer' } } as Request;
+                expect(httpbis.createSignatureBase({ fields: ['expires;tr', 'expires'] }, withTrailers)).to.deep.equal([
+                    ['"expires";tr', ['trailer']],
+                    ['"expires"', ['header']],
+                ]);
+                expect(() => httpbis.createSignatureBase({ fields: ['expires;tr'] }, { ...request, headers: { ...request.headers, Expires: 'header' } } as Request)).to.throw('No trailers available');
+                expect(() => httpbis.createSignatureBase({ fields: ['missing;tr'] }, withTrailers)).to.throw('No header "missing" found');
+            });
+            it('removes obsolete line folding with CRLF', () => {
+                expect(httpbis.createSignatureBase({ fields: ['x-fold'] }, { ...request, headers: { 'X-Fold': 'Obsolete\r\n    line folding.' } } as Request)).to.deep.equal([
+                    ['"x-fold"', ['Obsolete line folding.']],
                 ]);
             });
         });

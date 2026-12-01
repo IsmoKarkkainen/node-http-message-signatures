@@ -32,6 +32,26 @@ import {
 } from '../errors';
 import { checkSignature } from '../verify';
 
+// Obsolete line folding (RFC 9112 5.2) is replaced with a single space
+const obsoleteLineFolding = /\r?\n\s*/g;
+
+const fieldComponentParams = ['sf', 'key', 'bs', 'req', 'tr'];
+const derivedComponentParams = ['req'];
+const queryParamComponentParams = ['req', 'name'];
+
+/**
+ * The parameters defined for a component (RFC 9421 sections 2.1 and 2.2)
+ */
+function allowedComponentParams(component: string): string[] {
+    if (component === '@query-param') {
+        return queryParamComponentParams;
+    }
+    if (component.startsWith('@')) {
+        return derivedComponentParams;
+    }
+    return fieldComponentParams;
+}
+
 export function deriveComponent(component: string, params: Map<string, string | number | boolean>, res: Response, req?: Request): string[];
 export function deriveComponent(component: string, params: Map<string, string | number | boolean>, req: Request): string[];
 
@@ -52,6 +72,7 @@ export function deriveComponent(component: string, params: Map<string, string | 
             if (!isRequest(context)) {
                 throw new Error('Cannot derive @method from response');
             }
+            // Ignoring RFC 9421 section 2.2.1: no transformation of the method's case is performed
             return [context.method.toUpperCase()];
         case '@target-uri': {
             if (!isRequest(context)) {
@@ -115,13 +136,18 @@ export function deriveComponent(component: string, params: Map<string, string | 
                 throw new Error('@query-param must have a named parameter');
             }
             const name = decodeURIComponent((params.get('name') as BareItem).toString());
-            if (!searchParams.has(name)) {
+            const values = searchParams.getAll(name);
+            if (!values.length) {
                 throw new Error(`Expected query parameter "${name}" not found`);
+            }
+            // RFC 9421 section 2.2.8: a parameter name occurring more than once MUST NOT be included
+            if (values.length > 1) {
+                throw new Error(`Query parameter "${name}" occurs multiple times and cannot be signed`);
             }
             // encodeURIComponent leaves !'()~ as-is, but the application/x-www-form-urlencoded
             // percent-encode set used by RFC 9421 Section 2.2.8 includes them
-            return searchParams.getAll(name).map((value) => encodeURIComponent(value)
-                .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`));
+            return [encodeURIComponent(values[0])
+                .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)];
         }
         case '@status': {
             if (isRequest(context)) {
@@ -137,10 +163,15 @@ export function deriveComponent(component: string, params: Map<string, string | 
 export function extractHeader(header: string, params: Map<string, string | number | boolean>, res: Response, req?: Request): string[];
 export function extractHeader(header: string, params: Map<string, string | number | boolean>, req: Request): string[];
 
-export function extractHeader(header: string, params: Map<string, string | number | boolean>, { headers }: Request | Response, req?: Request): string[] {
-    const context = params.has('req') ? req?.headers : headers;
-    if (!context) {
+export function extractHeader(header: string, params: Map<string, string | number | boolean>, message: Request | Response, req?: Request): string[] {
+    const source = params.has('req') ? req : message;
+    if (!source) {
         throw new Error('Missing request in request-response bound component');
+    }
+    // RFC 9421 section 2.1.4: with `tr` the value MUST come from the trailers and never from the headers
+    const context = params.has('tr') ? source.trailers : source.headers;
+    if (!context) {
+        throw new Error('No trailers available for trailer component');
     }
     const headerTuple = Object.entries(context).find(([name]) => name.toLowerCase() === header);
     if (!headerTuple) {
@@ -168,12 +199,12 @@ export function extractHeader(header: string, params: Map<string, string | numbe
     }
     if (params.has('bs')) {
         return [values.map((val) => {
-            const encoded = Buffer.from(val.trim().replace(/\n\s*/gm, ' '));
+            const encoded = Buffer.from(val.trim().replace(obsoleteLineFolding, ' '));
             return `:${encoded.toString('base64')}:`
         }).join(', ')];
     }
     // raw encoding
-    return [values.map((val) => val.trim().replace(/\n\s*/gm, ' ')).join(', ')];
+    return [values.map((val) => val.trim().replace(obsoleteLineFolding, ' ')).join(', ')];
 }
 
 function normaliseParams(params: Parameters): Map<string, string | number | boolean> {
@@ -198,20 +229,36 @@ export function createSignatureBase(config: CommonConfig & { fields: string[] },
 export function createSignatureBase(config: CommonConfig & { fields: string[] }, req: Request): [string, string[]][];
 
 export function createSignatureBase(config: CommonConfig & { fields: string[] }, res: Request | Response, req?: Request): [string, string[]][] {
+    const seen = new Set<string>();
     return (config.fields).reduce<[string, string[]][]>((base, fieldName) => {
         const [field, params] = parseItem(quoteString(fieldName)) as [string, Parameters];
         const fieldParams = normaliseParams(params);
         const lcFieldName = field.toLowerCase();
-        if (lcFieldName !== '@signature-params') {
-            let value: string[] | null = null;
-            if (config.componentParser) {
-                value = config.componentParser(lcFieldName, fieldParams, res, req) ?? null;
-            }
-            if (value === null) {
-                value = field.startsWith('@') ? deriveComponent(lcFieldName, fieldParams, res as Response, req) : extractHeader(lcFieldName, fieldParams, res as Response, req);
-            }
-            base.push([serializeItem([field, params]), value]);
+        // RFC 9421 section 3.1: @signature-params MUST NOT be a covered component
+        if (lcFieldName === '@signature-params') {
+            throw new Error('@signature-params cannot be a covered component');
         }
+        const identifier = serializeItem([field, params]);
+        // RFC 9421 section 2.5 step 2.1: a component identifier can only be added once
+        if (seen.has(identifier)) {
+            throw new Error(`Duplicate component identifier ${identifier}`);
+        }
+        seen.add(identifier);
+        let value: string[] | null = null;
+        if (config.componentParser) {
+            value = config.componentParser(lcFieldName, fieldParams, res, req) ?? null;
+        }
+        if (value === null) {
+            // RFC 9421 section 2.5 step 2.5: a parameter that is not understood is an error
+            const allowed = allowedComponentParams(lcFieldName);
+            for (const paramName of fieldParams.keys()) {
+                if (!allowed.includes(paramName)) {
+                    throw new Error(`Unknown parameter "${paramName}" for component ${identifier}`);
+                }
+            }
+            value = field.startsWith('@') ? deriveComponent(lcFieldName, fieldParams, res as Response, req) : extractHeader(lcFieldName, fieldParams, res as Response, req);
+        }
+        base.push([identifier, value]);
         return base;
     }, []);
 }

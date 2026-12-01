@@ -33,6 +33,16 @@ describe('rsa-pss-sha512', () => {
                     padding: RSA_PKCS1_PSS_PADDING,
                 }, arg));
             });
+            it('signs with a salt length of 64 bytes (RFC 9421 section 3.3.1)', async () => {
+                const signer = createSigner(rsaKeyPair.privateKey, 'rsa-pss-sha512');
+                const data = Buffer.from('some random data');
+                const sig = await signer.sign(data);
+                expect(verify('sha512', data, {
+                    key: rsaKeyPair.publicKey,
+                    padding: RSA_PKCS1_PSS_PADDING,
+                    saltLength: 64,
+                }, sig)).to.equal(true);
+            });
         });
         describe('verifying', () => {
             it('verifies a signature', async () => {
@@ -43,6 +53,22 @@ describe('rsa-pss-sha512', () => {
                     padding: RSA_PKCS1_PSS_PADDING,
                 });
                 expect(sig).to.satisfy((arg: Buffer) => verifier(data, arg));
+            });
+            it('verifies signatures made with any salt length', async () => {
+                const verifier = createVerifier(rsaKeyPair.publicKey, 'rsa-pss-sha512');
+                const data = Buffer.from('some random data');
+                for (const saltLength of [0, 20, 64, 100]) {
+                    const sig = sign('sha512', data, {
+                        key: rsaKeyPair.privateKey,
+                        padding: RSA_PKCS1_PSS_PADDING,
+                        saltLength,
+                    });
+                    expect(await verifier(data, sig)).to.equal(true);
+                }
+                expect(await verifier(Buffer.from('other data'), sign('sha512', data, {
+                    key: rsaKeyPair.privateKey,
+                    padding: RSA_PKCS1_PSS_PADDING,
+                }))).to.equal(false);
             });
         });
     });

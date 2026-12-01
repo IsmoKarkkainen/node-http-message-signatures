@@ -35,6 +35,8 @@ export function createSigner(key: BinaryLike | KeyLike | SignKeyObjectInput | Si
             signer.sign = async (data: Buffer) => createSign('sha512').update(data).sign({
                 key,
                 padding: RSA_PKCS1_PSS_PADDING,
+                // RFC 9421 section 3.3.1: the salt length is 64 bytes
+                saltLength: 64,
             } as SignPrivateKeyInput);
             break;
         case 'rsa-v1_5-sha256':
@@ -54,7 +56,7 @@ export function createSigner(key: BinaryLike | KeyLike | SignKeyObjectInput | Si
             signer.sign = async (data: Buffer) => createSign('sha256').update(data).sign({
                 key: key as KeyObject,
                 dsaEncoding: 'ieee-p1363',
-            }); 
+            });
             break;
         case 'ecdsa-p384-sha384':
             signer.sign = async (data: Buffer) => createSign('sha384').update(data).sign({
@@ -99,6 +101,8 @@ export function createVerifier(key: BinaryLike | KeyLike | VerifyKeyObjectInput 
         case 'rsa-pss-sha512':
             verifier = async (data: Buffer, signature: Buffer) => createVerify('sha512').update(data).verify({
                 key,
+                // The salt length is deliberately not enforced when verifying so signatures from
+                // implementations that do not follow the 64 byte salt length of RFC 9421 still verify.
                 padding: RSA_PKCS1_PSS_PADDING,
             } as VerifyPublicKeyInput, signature);
             break;

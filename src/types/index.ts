@@ -2,11 +2,15 @@ export interface Request {
     method: string;
     url: string | URL;
     headers: Record<string, string | string[]>;
+    // Trailer fields, only needed to sign components with the `tr` parameter
+    trailers?: Record<string, string | string[]>;
 }
 
 export interface Response {
     status: number;
     headers: Record<string, string | string[]>;
+    // Trailer fields, only needed to sign components with the `tr` parameter
+    trailers?: Record<string, string | string[]>;
 }
 
 export type Signer = (data: Buffer) => Promise<Buffer>;
